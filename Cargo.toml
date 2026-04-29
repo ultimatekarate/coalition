@@ -1,0 +1,36 @@
+[package]
+name = "coalition"
+version = "0.1.0"
+edition = "2021"
+description = "One MCP server exposing Basis, Idiom, and Feedback tools to agentic clients"
+
+[[bin]]
+name = "coalition"
+path = "src/main.rs"
+
+[dependencies]
+# MCP protocol
+rmcp = { version = "1.3", features = ["server", "macros", "transport-io"] }
+
+# Async runtime (required by rmcp)
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "sync"] }
+
+# Serde for tool input/output schemas. `schemars` is re-exported by
+# rmcp — using rmcp::schemars keeps exactly one version in the graph.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Error handling
+anyhow = "1"
+
+# Path dependencies on the three governed tools
+basis-cli = { path = "../basis/basis-cli" }
+feedback  = { path = "../feedback" }
+# idiom is invoked as a subprocess — no path dep
+
+# Tracing (stderr logs, rmcp pattern)
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+tempfile = "3"

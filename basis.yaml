@@ -1,0 +1,211 @@
+governance:
+  version: "1.0"
+  model: linguistic
+  check_tests: false
+
+# ── Coalition governs itself ─────────────────────────────────────────
+#
+# Coalition is an MCP server that exposes three independent governance
+# tools (Basis, Idiom, Feedback) over a single stdio transport. Its
+# architecture is the same linguistic model as Basis itself:
+#
+# Functional core:
+#   dictionary    — Inert DTOs. Tool input/output schema types.
+#   laboratory    — Pure adapters. Delegate to basis-cli, subprocesses,
+#                   and the Feedback library, returning Results.
+#
+# Imperative shell:
+#   mcp-server    — Hands layer. Owns the stdio transport, the shared
+#                   Governor mutex, and the lifetime of the MCP session.
+#
+# Subprocess IO is quarantined to the idiom adapter via purity rules.
+# Direct library calls into basis-cli and feedback are permitted
+# because those crates already carry their own governance.
+
+# ── External Layers (tool groups) ────────────────────────────────────
+
+layers:
+  serialization:
+    external: true
+    role: "Serialization and deserialization"
+    packages: [serde, serde_json]
+
+  mcp-sdk:
+    external: true
+    role: "rmcp Rust MCP SDK and its macros"
+    packages: [rmcp, tokio, async-trait]
+
+  rust-internal:
+    external: true
+    role: "Rust language-internal imports (crate-relative, std library)"
+    packages: [crate, super, self, std, core, alloc]
+
+  governed-tools:
+    external: true
+    role: "The three tools Coalition exposes. Each carries its own basis.yaml."
+    packages: [basis_cli, feedback]
+
+  subprocess:
+    external: true
+    role: "Subprocess spawning — quarantined to the idiom adapter"
+    packages: [std::process]
+
+  tracing-io:
+    external: true
+    role: "Structured logging to stderr"
+    packages: [tracing, tracing_subscriber]
+
+  errors:
+    external: true
+    role: "Error handling primitives"
+    packages: [anyhow, thiserror]
+
+  all-external:
+    external: true
+    role: "Unrestricted external access (hands layer only)"
+    packages: ["*"]
+
+# ── Internal Layers ──────────────────────────────────────────────────
+
+  dictionary:
+    role: "Inert nouns. Tool input/output schema types that cross the MCP wire."
+    packages:
+      - "coalition/src/schema"
+    rules:
+      purity: strict
+      io: forbidden
+      network: forbidden
+      async: forbidden
+    depends_on:
+      - serialization
+      - mcp-sdk            # rmcp::schemars::JsonSchema derive
+      - rust-internal
+
+  basis-adapter:
+    role: "Pure adapter over basis-cli's check engine. Same call pattern as basis's own LSP layer."
+    packages:
+      - "coalition/src/tools/basis_tools"
+    rules:
+      purity: relaxed
+      io: allowed          # basis-cli reads the spec and walks the codebase
+    depends_on:
+      - dictionary
+      - governed-tools     # basis_cli
+      - serialization
+      - errors
+      - rust-internal
+
+  idiom-adapter:
+    role: "Subprocess wrapper over the idiom CLI. The only layer permitted to spawn child processes."
+    packages:
+      - "coalition/src/tools/idiom_tools"
+    rules:
+      purity: relaxed
+      io: allowed
+    depends_on:
+      - dictionary
+      - subprocess
+      - serialization
+      - errors
+      - rust-internal
+
+  feedback-adapter:
+    role: "Pure adapter over the Feedback Governor. Stateless at the adapter level — the Governor lives in the mcp-server layer."
+    packages:
+      - "coalition/src/tools/feedback_tools"
+    rules:
+      purity: relaxed
+      io: allowed          # Governor reads the system clock internally
+    depends_on:
+      - dictionary
+      - governed-tools     # feedback
+      - errors
+      - rust-internal
+
+  mcp-server:
+    role: "Hands layer. Owns stdio, the shared Governor mutex, and the rmcp ServerHandler/tool_router bindings."
+    packages:
+      - "coalition/src/tools/mod"
+      - "coalition/src/main"
+    rules:
+      purity: relaxed
+      io: allowed
+    depends_on:
+      - dictionary
+      - basis-adapter
+      - idiom-adapter
+      - feedback-adapter
+      - mcp-sdk
+      - governed-tools     # holds Arc<Mutex<Governor>>
+      - tracing-io
+      - errors
+      - all-external
+
+# ── Values Axis ───────────────────────────────────────────────────────
+
+newtypes:
+  enabled: true
+  types:
+    - name: SpecPath
+      wraps: string
+    - name: CodebaseRoot
+      wraps: string
+    - name: ChannelName
+      wraps: string
+    - name: ToolName
+      wraps: string
+
+# ── Completeness Axis ─────────────────────────────────────────────────
+
+exhaustive_matching:
+  enabled: true
+  unions:
+    - name: Channel
+      variants:
+        - Context
+        - Latency
+        - Error
+        - Progress
+        - Repetition
+    - name: Decision
+      variants:
+        - Allow
+        - Deny
+        - Modify
+
+# ── Purity Axis ───────────────────────────────────────────────────────
+
+purity:
+  enabled: true
+  forbidden_in_strict:
+    - "file_io"
+    - "network_io"
+    - "stdout"
+    - "stderr"
+    - "env_vars"
+    - "system_clock"
+    - "dynamic_execution"
+    - "subprocess"
+    - "process"
+
+# ── Placement Axis ────────────────────────────────────────────────────
+
+boundaries:
+  enabled: true
+  rules:
+    - from: dictionary
+      to: subprocess
+      action: deny
+      reason: "DTOs must not spawn child processes"
+    - from: basis-adapter
+      to: subprocess
+      action: deny
+      reason: "only the idiom-adapter shells out; basis is called as a library"
+    - from: feedback-adapter
+      to: subprocess
+      action: deny
+      reason: "feedback is called as a library; no subprocess needed"
+    - from: dictionary
+      to: mcp-sdk
+      action: allow
+      reason: "dictionary needs rmcp::schemars::JsonSchema derive for tool parameter schemas"
