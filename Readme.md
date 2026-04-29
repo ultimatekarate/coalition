@@ -1,0 +1,1 @@
+Coalition is a thin MCP shim that is meant to work with [Basis](https://github.com/ultimatekarate/basis), [Idiom](https://github.com/ultimatekarate/idiom), and [Feedback](https://github.com/ultimatekarate/feedback). Literally nothing else to see here.
